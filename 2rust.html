@@ -191,6 +191,270 @@ const keys={};window.addEventListener('keydown',e=>{keys[e.key.toLowerCase()]=tr
 function resize(){const w=canvas.clientWidth,h=canvas.clientHeight;if(!w||!h)return;renderer.setSize(w,h,false);camera.aspect=w/h;camera.updateProjectionMatrix();}window.addEventListener('resize',resize);if(window.ResizeObserver)new ResizeObserver(resize).observe(canvas);
 // Игрок появляется лицом к большому домику
 player.set(0,terrain(0,78),78);yaw=Math.PI;resize();status.textContent='LiteRust 1.9 загружен! В инвентаре есть камень и факел. Открой крафт, чтобы создавать предметы.';
+// === ДОПОЛНЕНИЯ: ПК-управление, ресурсы, инструменты и стройка ===
+(()=>{
+ // Маленькие дрова
+ const firewood=[];
+ function makeFirewood(x,z){
+  const g=new THREE.Group();
+  const logMat=mat('#815b36');
+  for(let i=0;i<3;i++){
+   const log=new THREE.Mesh(new THREE.CylinderGeometry(.09,.11,.85,8),logMat);
+   log.rotation.z=Math.PI/2;
+   log.position.set(0,.13+i*.11,(i-1)*.16);
+   log.castShadow=true;
+   g.add(log);
+  }
+  g.position.set(x,terrain(x,z),z);
+  scene.add(g);
+  firewood.push({group:g,amount:8+Math.floor(Math.random()*9),removed:false});
+ }
+ for(let i=0;i<55;i++){
+  const x=(Math.random()-.5)*190,z=(Math.random()-.5)*185;
+  if(z<48&&Math.abs(x-riverX(z))>11&&!(Math.abs(x)<12&&z>-15&&z<20)){
+   makeFirewood(x,z);
+  }
+ }
+
+ // Выход ресурсов зависит от размера дерева или валуна
+ for(const t of trees){
+  t.kind='tree';
+  t.hp=t.max=Math.max(3,Math.round(t.h/2.3));
+  t.woodYield=Math.round(t.h*8);
+ }
+ for(const r of rocks){
+  r.kind='rock';
+  r.stoneYield=Math.round(r.r*35);
+ }
+
+ // Кирка и рецепт её изготовления
+ inventory.stonePickaxe=inventory.stonePickaxe||0;
+ const oldRenderInventory=renderInventory;
+ renderInventory=function(){
+  oldRenderInventory();
+  const slot=document.createElement('div');
+  slot.className='slot';
+  slot.innerHTML='<b>⛏️ Каменная кирка</b>Количество: '+inventory.stonePickaxe;
+  $('inventoryGrid').appendChild(slot);
+ };
+ const oldRenderCraft=renderCraft;
+ renderCraft=function(){
+  oldRenderCraft();
+  const row=document.createElement('div');
+  row.className='recipe';
+  const label=document.createElement('span');
+  label.textContent='⛏️ Каменная кирка — 25 дерева • 20 камня';
+  const btn=document.createElement('button');
+  btn.textContent='Создать';
+  btn.onclick=()=>{
+   if(wood<25||stone<20){status.textContent='Нужно 25 дерева и 20 камня';return;}
+   wood-=25;stone-=20;inventory.stonePickaxe++;
+   $('wood').textContent=wood;$('stone').textContent=stone;
+   renderInventory();renderCraft();
+   status.textContent='Создана каменная кирка';
+  };
+  row.append(label,btn);
+  $('craftList').appendChild(row);
+ };
+
+ // Каменная стена строится как улучшенная каменная кладка
+ const originalMakePart=makePart;
+ makePart=function(type,level=0){
+  if(type==='stoneWall')return originalMakePart('wall',1);
+  return originalMakePart(type,level);
+ };
+ const originalAddPlacedColliders=addPlacedColliders;
+ addPlacedColliders=function(type,obj){
+  return originalAddPlacedColliders(type==='stoneWall'?'wall':type,obj);
+ };
+
+ // Каменная стена появляется в меню строительства
+ const stoneWallButton=document.createElement('button');
+ stoneWallButton.dataset.part='stoneWall';
+ stoneWallButton.textContent='Каменная стена';
+ $('menu').insertBefore(stoneWallButton,$('rotate'));
+ stoneWallButton.onclick=()=>select('stoneWall');
+
+ // Превью двери привязывается к свободной дверной раме
+ updatePreview=function(){
+  if(!preview||!selected)return;
+  let valid=true;
+  preview.userData.foundation=null;
+  preview.userData.edge=-1;
+
+  if(selected==='foundation'){
+   const x=Math.round((player.x-Math.sin(yaw)*5)/4)*4;
+   const z=Math.round((player.z-Math.cos(yaw)*5)/4)*4;
+   preview.position.set(x,terrain(x,z),z);
+   preview.rotation.y=rotation;
+   valid=!foundations.some(f=>Math.hypot(f.x-x,f.z-z)<.5);
+  }else{
+   const f=nearestFoundation();
+   if(!f){preview.visible=false;return;}
+   preview.visible=true;
+   preview.userData.foundation=f;
+
+   if(selected==='roof'){
+    preview.position.set(f.x,f.y,f.z);
+    preview.rotation.y=rotation;
+    valid=!parts.some(p=>p.foundation===f&&p.type==='roof');
+   }else if(selected==='door'){
+    const frame=parts.find(a=>
+     a.foundation===f&&a.type==='frame'&&
+     !parts.some(d=>d.foundation===f&&d.edge===a.edge&&d.type==='door')
+    );
+    if(!frame){preview.visible=false;return;}
+    const p=edgePos(f,frame.edge);
+    preview.userData.edge=frame.edge;
+    preview.position.set(p.x,f.y,p.z);
+    preview.rotation.y=p.rot;
+    valid=true;
+   }else{
+    const e=edgeFor(f),p=edgePos(f,e);
+    preview.userData.edge=e;
+    preview.position.set(p.x,f.y,p.z);
+    preview.rotation.y=p.rot+rotation;
+    valid=!parts.some(a=>
+     a.foundation===f&&a.edge===e&&
+     ['wall','frame','door','stoneWall'].includes(a.type)
+    );
+   }
+  }
+
+  preview.userData.valid=valid;
+  const targetMat=valid?previewGood:previewBad;
+  preview.traverse(o=>{
+   if(o.isMesh&&o.material!==targetMat)o.material=targetMat;
+  });
+ };
+
+ // Дверь чуть уже проёма, чтобы помещалась между стойками рамы
+ const originalCreateDoor=createDoor;
+ createDoor=function(center,baseRot,width,height,baseY){
+  return originalCreateDoor(center,baseRot,Math.min(width,1.15),height,baseY);
+ };
+
+ // Каменная стена требует камень, а не дерево
+ const originalPlace=place;
+ place=function(){
+  if(selected!=='stoneWall'){originalPlace();return;}
+  updatePreview();
+  if(!preview||!preview.visible||!preview.userData.valid){
+   status.textContent='Здесь нельзя строить';return;
+  }
+  if(stone<35){status.textContent='Нужно 35 камня';return;}
+
+  const f=preview.userData.foundation,e=preview.userData.edge;
+  const obj=makePart('stoneWall');
+  obj.position.copy(preview.position);
+  obj.rotation.copy(preview.rotation);
+  scene.add(obj);
+  stone-=35;
+  $('stone').textContent=stone;
+  const record={
+   type:'stoneWall',foundation:f,edge:e,obj,level:1,
+   colliders:addPlacedColliders('stoneWall',obj)
+  };
+  parts.push(record);
+  renderInventory();
+  status.textContent='Каменная стена установлена';
+ };
+
+ // Сбор веток и добыча с бонусом от инструментов
+ const originalAction=action;
+ action=function(){
+  const door=nearestDoor();
+  if(door){
+   door.open=!door.open;
+   door.target=door.open?1.42:0;
+   status.textContent=door.open?'Дверь открывается':'Дверь закрывается';
+   return;
+  }
+
+  const forward=new THREE.Vector3(-Math.sin(yaw),0,-Math.cos(yaw));
+  let nearestLog=null,logDist=2.7;
+  for(const log of firewood){
+   if(log.removed)continue;
+   const delta=log.group.position.clone().sub(player);
+   delta.y=0;
+   const dist=delta.length();
+   if(dist<logDist&&dist>.1&&delta.normalize().dot(forward)>.25){
+    nearestLog=log;logDist=dist;
+   }
+  }
+  if(nearestLog){
+   nearestLog.removed=true;
+   scene.remove(nearestLog.group);
+   wood+=nearestLog.amount;
+   $('wood').textContent=wood;
+   renderInventory();
+   status.textContent='Собрано маленьких дров: '+nearestLog.amount;
+   return;
+  }
+
+  const item=targetResource();
+  if(!item){
+   status.textContent='Подойди ближе и наведи прицел на дерево или камень';
+   return;
+  }
+
+  item.hp--;
+  if(item.hp>0){
+   status.textContent='Осталось ударов: '+item.hp+'/'+item.max;
+   return;
+  }
+
+  item.removed=true;
+  removeCollider(item.collider);
+  if(item.kind==='tree'){
+   item.falling=true;
+   item.fallTime=0;
+   item.fallDir=player.x>item.group.position.x?-1:1;
+   const amount=Math.round(item.woodYield*(inventory.stoneAxe>0?1.7:1));
+   wood+=amount;
+   $('wood').textContent=wood;
+   renderInventory();
+   effects.push({type:'tree',item,t:0});
+   status.textContent='Получено '+amount+' дерева'+
+    (inventory.stoneAxe>0?' — бонус топора!':'');
+  }else{
+   const amount=Math.round(item.stoneYield*(inventory.stonePickaxe>0?1.7:1));
+   stone+=amount;
+   $('stone').textContent=stone;
+   renderInventory();
+   effects.push({type:'rock',item,t:0});
+   status.textContent='Получено '+amount+' камня'+
+    (inventory.stonePickaxe>0?' — бонус кирки!':'');
+  }
+ };
+
+ // Управление мышью: клик захватывает её, E — действие
+ const desktop=matchMedia('(hover:hover) and (pointer:fine)').matches;
+ if(desktop){
+  canvas.addEventListener('click',()=>{
+   if(document.pointerLockElement!==canvas)canvas.requestPointerLock?.();
+  });
+  document.addEventListener('mousemove',e=>{
+   if(document.pointerLockElement!==canvas)return;
+   yaw-=e.movementX*.0025;
+   pitch=THREE.MathUtils.clamp(pitch-e.movementY*.0025,-1.12,1.12);
+  });
+ }
+
+ window.addEventListener('keydown',e=>{
+  const k=e.key.toLowerCase();
+  if(k==='e')action();
+  if(k===' '&&jumpY<.03){e.preventDefault();jumpV=5.3;}
+  if(k==='b')$('build').click();
+  if(k==='r'&&selected)rotation+=Math.PI/2;
+  if(k==='1')select('foundation');
+  if(k==='2')select('wall');
+  if(k==='3')select('frame');
+  if(k==='4')select('door');
+  if(k==='5')select('roof');
+  if(k==='6')select('stoneWall');
+ });
+})();
 function animate(){requestAnimationFrame(animate);const dt=Math.min(clock.getDelta(),.04),time=clock.elapsedTime;let mx=moveX,my=moveY;if(keys.w||keys.arrowup)my=-1;if(keys.s||keys.arrowdown)my=1;if(keys.a||keys.arrowleft)mx=-1;if(keys.d||keys.arrowright)mx=1;const len=Math.hypot(mx,my)||1;const swimming=player.z>85.5;const speed=swimming?((sprinting||keys.shift)?4.2:2.7):((sprinting||keys.shift)?8.8:5.2);const fwd=-my/len,side=mx/len;const dx=(-Math.sin(yaw)*fwd+Math.cos(yaw)*side)*speed*dt,dz=(-Math.cos(yaw)*fwd-Math.sin(yaw)*side)*speed*dt;movePlayer(dx,dz);if(swimming){jumpY=0;jumpV=0;player.y=-.72+Math.sin(time*3.1)*.07;}else{if(jumpY>0||jumpV>0){jumpY+=jumpV*dt;jumpV-=13*dt;if(jumpY<0){jumpY=0;jumpV=0;}}player.y=terrain(player.x,player.z);}camera.position.set(player.x,player.y+(swimming?1.02:1.65)+jumpY,player.z);camera.rotation.set(pitch,yaw,0,'YXZ');for(const d of doors){const diff=d.target-d.angle;d.angle+=diff*Math.min(1,dt*5.2);d.hinge.rotation.y=d.baseRot+d.angle;updateDoorCollider(d);}for(const c of clouds){c.position.x+=c.userData.speed*dt;if(c.position.x>130)c.position.x=-130;}waterMap.offset.x+=dt*.008;waterMap.offset.y-=dt*.014;const sp=seaGeo.attributes.position;for(let i=0;i<sp.count;i++){const x=sp.getX(i),z=sp.getZ(i)+sea.position.z;sp.setY(i,.24+Math.sin(x*.075+time*1.35)*.075+Math.sin(z*.11-time*1.05)*.045+Math.sin((x+z)*.035+time*.7)*.035);}sp.needsUpdate=true;seaGeo.computeVertexNormals();foam.position.z=86.2+Math.sin(time*1.2)*.28;foam.material.opacity=.35+Math.sin(time*2.1)*.12;for(let i=effects.length-1;i>=0;i--){const e=effects[i];e.t+=dt;if(e.type==='tree'){e.item.group.rotation.z+=e.item.fallDir*dt*.95;if(e.t>1.35){scene.remove(e.item.group);effects.splice(i,1);}}else{e.item.group.scale.multiplyScalar(.93);if(e.t>.7){scene.remove(e.item.group);effects.splice(i,1);}}}if(preview){previewClock+=dt;if(previewClock>.12){previewClock=0;updatePreview();}}$('homeState').textContent=swimming?'🌊 Плавание':player.z>50?'🏖️ Пляж':'🏡 Дом: '+Math.round(Math.hypot(player.x,player.z))+' м';renderer.render(scene,camera);}
 animate();
 }catch(e){console.error(e);status.textContent='Ошибка игры: '+(e.message||e);}
